@@ -1,0 +1,4 @@
+* text=auto
+samples/* -text
+*.ico -text
+*.png -text

@@ -1,0 +1,15 @@
+.venv/
+__pycache__/
+.pytest_cache/
+work/
+dist/
+outputs/
+*.db
+*.pcap
+*.pcapng
+*.cap
+*.log
+*.csv
+.env
+.env.*
+!samples/demo.pcap
