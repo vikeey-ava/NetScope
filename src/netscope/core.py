@@ -18,8 +18,7 @@ def dotted(raw):
     return '.'.join(map(str,raw))
 
 
-def subnet(a,b,mask):
-    x,y = (int.from_bytes(ip(v),'big') for v in (a,b))
+def prefix_length(mask):
     s = mask.strip().removeprefix('/')
     if '.' in s:
         bits = f"{int.from_bytes(ip(s),'big'):032b}"
@@ -30,6 +29,34 @@ def subnet(a,b,mask):
         n=int(s)
     else:
         raise ValueError('请输入 0～32 的前缀长度或连续掩码。')
+    return n
+
+
+def group_hosts(text):
+    """以完整网络前缀分组，保留输入行号。"""
+    groups={}
+    for line,raw in enumerate(text.splitlines(),1):
+        if not raw.strip():
+            continue
+        try:
+            if raw.count('/')!=1:
+                raise ValueError('请使用 IP/掩码，例如 192.168.1.10/24。')
+            addr,mask=map(str.strip,raw.split('/'))
+            value=int.from_bytes(ip(addr),'big')
+            n=prefix_length(mask)
+        except ValueError as exc:
+            raise ValueError(f'第 {line} 行：{exc}') from exc
+        first=value & (2**32-(1 << (32-n)))
+        network=dotted(first.to_bytes(4,'big'))+f'/{n}'
+        groups.setdefault(network,[]).append((line,addr))
+    if not groups:
+        raise ValueError('请至少输入一行 IP/掩码。')
+    return groups
+
+
+def subnet(a,b,mask):
+    x,y = (int.from_bytes(ip(v),'big') for v in (a,b))
+    n=prefix_length(mask)
     span = 1 << (32-n)
     m = 2**32-span
     first,last = x&m,(x&m)+span-1

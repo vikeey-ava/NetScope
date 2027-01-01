@@ -71,6 +71,7 @@ class Stats:
         self.sources=Counter()
         self.protocols=Counter()
         self.series=Counter()
+        self.packet_counts=Counter()
         self.records=[]
         self.size=0
         self.limit=False
@@ -83,7 +84,9 @@ class Stats:
         self.records.append((stamp,d))
         self.sources[dotted(d[12:16])]+=1
         self.protocols[PROTOS.get(d[9],str(d[9]))]+=1
-        self.series[stamp//1000000]+=len(d)
+        second=stamp//1000000
+        self.series[second]+=len(d)
+        self.packet_counts[second]+=1
         self.size+=len(d)
         return True
 
@@ -98,10 +101,12 @@ class Stats:
             yield ['每秒字节',k,v]
 
 
-def devices():
+def devices(refresh=False):
     if os.name=='nt' and not (Path(os.environ['SystemRoot'])/'System32/Npcap/wpcap.dll').exists():
         raise RuntimeError('未检测到 Npcap，请安装驱动后重启软件。仍可导入 PCAP。')
     from scapy.all import conf
+    if refresh:
+        conf.ifaces.reload()
     return {f'{i.index} · {i.description}':i for i in conf.ifaces.values() if i.is_valid()}
 
 

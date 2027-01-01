@@ -3,8 +3,10 @@ from datetime import datetime
 from PySide6.QtCore import Qt, QAbstractTableModel, QModelIndex, Signal
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (QWidget,QVBoxLayout,QTableView,QHeaderView,QLineEdit,
-                               QComboBox,QGridLayout,QLabel,QAbstractItemView)
+                               QGridLayout,QLabel,QAbstractItemView)
+from .dropdown import OutlineCombo
 from .widgets import btn,label,row
+from .motion import tween
 from . import core,owners
 from .widgets import table,fill
 
@@ -13,6 +15,8 @@ class Model(QAbstractTableModel):
         return len(self.titles)
 
     def headerData(self,section,orient,role):
+        if role==Qt.TextAlignmentRole:
+            return int(Qt.AlignCenter)
         if role==Qt.DisplayRole and orient==Qt.Horizontal:
             return self.titles[section]
 
@@ -36,6 +40,7 @@ class Packets(Model):
     def __init__(self):
         super().__init__()
         self.records=[]
+        self.fresh=None
         self.owners=[]
         self.query=""
         self.exact=False
@@ -46,12 +51,16 @@ class Packets(Model):
         return len(self.match)
 
     def data(self,index,role):
+        if role==Qt.TextAlignmentRole:
+            return int(Qt.AlignCenter)
         if not index.isValid():
             return
         i=self.match[index.row()]
         t,d=self.records[i]
         col=index.column()
         o=self.owners[i]
+        if role==Qt.BackgroundRole and self.fresh is not None and i>=self.fresh:
+            return QColor(70,185,223,self.alpha)
         if role==Qt.ToolTipRole:
             return f'{o.endpoint(True)} ({o.tag(True)}) → {o.endpoint(False)} ({o.tag(False)})\n{o.name}  ·  PID {o.pid or "—"}  ·  {o.reason}'
         if role==Qt.ForegroundRole and col==2:
@@ -110,13 +119,13 @@ class PacketPane(QWidget):
         self.open_packet=open_packet
         self.model=Packets()
         layout=QVBoxLayout(self)
-        self.which=QComboBox()
+        self.which=OutlineCombo()
         self.which.addItems(['源或目的','仅源 IP','仅目的 IP'])
         self.addr=QLineEdit()
         self.addr.setPlaceholderText('IPv4 地址，留空不限')
-        self.protocol=QComboBox()
+        self.protocol=OutlineCombo()
         self.protocol.setEditable(True)
-        self.protocol.setInsertPolicy(QComboBox.NoInsert)
+        self.protocol.setInsertPolicy(OutlineCombo.NoInsert)
         self.protocol.addItems(['全部协议',*core.PROTOS.values()])
         self.protocol.setToolTip('选择协议或输入 0～255 的协议号')
         self.search=QLineEdit()
@@ -128,6 +137,7 @@ class PacketPane(QWidget):
         self.count=label('','muted')
         layout.addWidget(self.count)
         self.grid=view(self.model,192)
+        self.flash=tween(self,self.tint,300)
         head=self.grid.horizontalHeader()
         head.setMinimumSectionSize(48)
         head.setSectionResizeMode(QHeaderView.Interactive)
@@ -181,7 +191,18 @@ class PacketPane(QWidget):
     def update_count(self):
         self.count.setText(f'显示 {len(self.model.match):,} / {len(self.model.records):,} 包    ·    筛选仅影响列表，统计和导出保留全部记录')
 
+    def tint(self,t):
+        self.model.alpha=round(68*(1-t))
+        if t>=1:
+            self.model.fresh=None
+        self.grid.viewport().update()
+
     def append_batch(self,batch,attributions=None):
+        if batch and self.grid.isVisible():
+            self.flash.stop()
+            self.model.fresh=len(self.model.records)
+            self.tint(0)
+            self.flash.start()
         if attributions is None:
             offline=owners.Snapshot(offline=True)
             attributions=[offline.lookup(d) for _,d in batch]
@@ -219,16 +240,19 @@ class Words(Model):
         super().__init__()
         self.steps=[]
 
-    def load(self,steps,ipv4=True):
+    def load(self,steps,ipv4=True,received=False):
         self.beginResetModel()
         self.steps=steps
         self.ipv4=ipv4
+        self.received=received
         self.endResetModel()
 
     def rowCount(self,parent=QModelIndex()):
         return len(self.steps)
 
     def data(self,index,role):
+        if role==Qt.TextAlignmentRole:
+            return int(Qt.AlignCenter)
         if not index.isValid():
             return
         i=index.row()
@@ -237,6 +261,8 @@ class Words(Model):
             return QColor('#c5550c')
         if role==Qt.DisplayRole:
             name=(self.names[i] if i<10 else '可选字段') if self.ipv4 else '数据'
+            if i==5 and self.received:
+                name='收到的校验和'
             return (str(i+1),name,f'{w>>8:08b} {w&255:08b}',f'{w:04X}',str(raw>>16),f'{total:04X}')[index.column()]
 
 
@@ -258,17 +284,17 @@ class ByteModel(Model):
         return (len(self.buf)+15)//16
 
     def data(self,index,role):
+        if role==Qt.TextAlignmentRole:
+            return int(Qt.AlignCenter)
         if not index.isValid():
             return
         i=index.row()*16
         col=index.column()
         pos=i+col-1
-        if role==Qt.TextAlignmentRole:
-            return int(Qt.AlignLeft|Qt.AlignVCenter) if col==17 else int(Qt.AlignCenter)
         if role==Qt.BackgroundRole:
             a,b=self.span
             if (1<=col<=16 and a<=pos<b) or (col==17 and a<i+16 and b>i):
-                return QColor('#b6e8de')
+                return getattr(self,'highlight_color',QColor('#b6e8de'))
         if role==Qt.DisplayRole:
             if col==0: return f'{i:04X}'
             if col==17: return ''.join(chr(x) if 32<=x<127 else '.' for x in self.buf[i:i+16])
@@ -281,6 +307,7 @@ class BytesView(QTableView):
     def __init__(self):
         super().__init__()
         self.source=ByteModel()
+        self.pulse=tween(self,self.highlight_color,240)
         self.setModel(self.source)
         self.setStyleSheet('QTableView {font:10pt Consolas; gridline-color:#e8eff8;}')
         self.verticalHeader().hide()
@@ -300,7 +327,14 @@ class BytesView(QTableView):
         if 1<=index.column()<=16 and offset<len(self.source.buf):
             self.picked.emit(offset)
 
+    def highlight_color(self,t):
+        self.source.highlight_color=QColor(round(115+67*t),round(193+39*t),round(255-33*t))
+        self.viewport().update()
+
     def mark(self,a,b):
+        if self.isVisible():
+            self.pulse.stop()
+            self.pulse.start()
         self.source.span=a,b
         self.scrollTo(self.source.index(a//16,a%16+1))
         self.viewport().update()

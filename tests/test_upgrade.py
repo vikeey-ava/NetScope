@@ -67,6 +67,10 @@ def test_header_ui(window):
     assert 'Hello' in w.dump.source.index(1,17).data()
     w.verify.click()
     assert len(w.words.steps)==12
+    assert w.roles.currentIndex()==1
+    assert w.words.steps[5][1]==int.from_bytes(w.output[10:12],'big')
+    assert w.words.steps[-1][3]==0xffff
+    w.roles.setCurrentIndex(0)
     assert w.words.steps[5][1]==0
     assert w.next_btn.isEnabled() and not w.prev_btn.isEnabled()
     w.next_btn.click()
@@ -129,3 +133,73 @@ def test_streaming(window,monkeypatch):
         assert monotonic()<end
     assert pane.model.rowCount()==83
     assert pane.model.records==window.stats.records
+
+
+def test_group_hosts():
+    groups=core.group_hosts('192.168.1.130/26\n\n192.168.1.190/255.255.255.192\n192.168.1.131/25\n192.168.1.193/26')
+    assert groups['192.168.1.128/26']==[(1,'192.168.1.130'),(3,'192.168.1.190')]
+    assert len(groups)==3 and '192.168.1.128/25' in groups
+    assert set(core.group_hosts('10.0.0.2/31\n10.0.0.3/31\n10.0.0.3/32\n1.2.3.4/0'))=={'10.0.0.2/31','10.0.0.3/32','0.0.0.0/0'}
+    assert len(core.group_hosts('\n'.join(f'10.0.{i//256}.{i%256}/16' for i in range(2000)))['10.0.0.0/16'])==2000
+
+
+@pytest.mark.parametrize('bad',['1.2.3.4','1.2.3.4/33','1.2.3.4//24','10.0.0.256/24','1.2.3.4/255.0.255.0'])
+def test_group_errors(bad):
+    with pytest.raises(ValueError,match='第 2 行'):
+        core.group_hosts('1.1.1.1/24\n'+bad)
+
+
+def test_multi_host_ui(window):
+    w=window
+    w.host_example()
+    assert w.network.rowCount()==5 and w.network.item(1,2).text()=='3'
+    assert '192.168.1.191' in w.bits.text()
+    w.network.setCurrentCell(4,0)
+    assert '192.168.1.255' in w.bits.text()
+    w.add_host()
+    w.hosts.insertPlainText('10.0.0.1/24')
+    assert w.network.rowCount()==0
+    w.net()
+    assert w.network.rowCount()==6
+    w.remove_host()
+    w.net()
+    assert w.network.rowCount()==5
+    w.hosts.clear()
+    w.net()
+    assert w.network.rowCount()==0 and not w.bits.text()
+
+
+def test_receiver_steps(window):
+    w=window
+    w.check()
+    assert w.words.steps[5][1]==0
+    w.roles.setCurrentIndex(1)
+    assert w.words.steps[5][1]==0xb1e6
+    assert w.words.index(5,1).data()=='收到的校验和'
+    assert w.words.steps[-1][3]==0xffff
+    w.move_step(9)
+    assert '0x0000' in w.step_text.text()
+    w.hexin.setPlainText(core.SAMPLE.replace('40 06','3F 06'))
+    assert not w.transfer.isEnabled() and not w.words.steps
+    w.check()
+    assert '失败' in w.verdict.text() and '0x0100' in w.check_summary.text()
+    assert w.words.steps[-1][3]==0xfeff
+    w.transfer.click()
+    assert '3F 06 B2 E6' in w.hexin.toPlainText()
+    assert '通过' in w.verdict.text()
+
+
+def test_receiver_options_payload(window):
+    d=core.build('192.0.2.1','198.51.100.8',b'hello',options=b'\x01\x01\x00')
+    w=window
+    w.roles.setCurrentIndex(1)
+    w.hexin.setPlainText((d[:-1]+b'!').hex())
+    w.check()
+    assert '通过' in w.verdict.text() and len(w.words.steps)==12
+    bad=d[:20]+b'\0'+d[21:]
+    w.hexin.setPlainText(bad.hex())
+    w.check()
+    assert '失败' in w.verdict.text()
+    w.transfer.click()
+    fixed=bytes.fromhex(w.hexin.toPlainText())
+    assert fixed[12:]==bad[12:] and core.checksum(fixed[:24])==0
